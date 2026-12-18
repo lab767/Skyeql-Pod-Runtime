@@ -18,6 +18,7 @@ from .coaching_core import (
 )
 from .edgecalc_fp64 import EdgecalcFp64Plugin
 from .mocha_physics import MochaPhysicsPlugin
+from .pos_dependency import PosDependencyPlugin
 from .robotics_suite import ROBOTICS_25_TELEMETRY_SPECS, RoboticsSuitePlugin, compute_25_robotics_telemetry
 from .saif_fim_dsr import SaifFimDsrPlugin
 from .telephone_10hop import Telephone10HopPlugin
@@ -32,6 +33,7 @@ def load_all_plugins() -> dict[str, object]:
         Telephone10HopPlugin(),
         EdgecalcFp64Plugin(),
         RoboticsSuitePlugin(),
+        PosDependencyPlugin(),
     ]
     return {p.eval_id: p for p in plugins}
 
@@ -45,6 +47,7 @@ __all__ = [
     "FrontierModelBlockedError",
     "MochaPhysicsPlugin",
     "OpenRouterCoachClient",
+    "PosDependencyPlugin",
     "PromptLeakageError",
     "ROBOTICS_25_TELEMETRY_SPECS",
     "RoboticsSuitePlugin",

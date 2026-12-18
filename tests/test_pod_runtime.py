@@ -104,7 +104,7 @@ class TestPodRuntime(unittest.TestCase):
         plugins = load_all_plugins()
         self.assertEqual(
             set(plugins.keys()),
-            {"mocha_physics", "vision_rail", "saif_fim_dsr", "telephone_10hop", "edgecalc_fp64", "robotics_suite"},
+            {"mocha_physics", "vision_rail", "saif_fim_dsr", "telephone_10hop", "edgecalc_fp64", "robotics_suite", "pos_dependency"},
         )
 
         engine = CoachingEngine(workspace_dir=self.ws, holdout_salt="unit-salt", holdout_pct=10)
@@ -291,7 +291,7 @@ class TestPodRuntime(unittest.TestCase):
             base = f"http://127.0.0.1:{port}"
             code, health = _http_json(f"{base}/api/health")
             self.assertEqual(code, 200)
-            self.assertEqual(len(health["plugins"]), 6)
+            self.assertEqual(len(health["plugins"]), 7)
 
             code, schema = _http_json(f"{base}/api/robotics/telemetry_schema")
             self.assertEqual(code, 200)
@@ -303,8 +303,8 @@ class TestPodRuntime(unittest.TestCase):
                 body={"eval_id": "all", "mode": "deterministic", "seed": 10, "count": 1},
             )
             self.assertEqual(code, 200)
-            self.assertEqual(run_res["episodes_run"], 6)
-            self.assertEqual(run_res["certified_count"], 6)
+            self.assertEqual(run_res["episodes_run"], 7)
+            self.assertEqual(run_res["certified_count"], 7)
 
             # Verify frontier model is rejected over HTTP too
             code, bad_res = _http_json(
