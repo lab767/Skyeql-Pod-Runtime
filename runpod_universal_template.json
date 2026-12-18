@@ -13,6 +13,8 @@
     { "key": "OPENROUTER_API_KEY", "value": "{{ RUNPOD_SECRET_OPENROUTER_API_KEY }}" },
     { "key": "OPENROUTER_BACKUP_API_KEY", "value": "{{ RUNPOD_SECRET_OPENROUTER_BACKUP_API_KEY }}" },
     { "key": "OPENROUTER_BASE_URL", "value": "https://openrouter.ai/api/v1" },
+    { "key": "FIREWORKS_API_KEY", "value": "{{ RUNPOD_SECRET_FIREWORKS_API_KEY }}" },
+    { "key": "FIREWORKS_BASE_URL", "value": "https://api.fireworks.ai/inference/v1" },
     { "key": "SKYEQL_OR_DEFAULT_PRESET", "value": "preset_coach_dpo" },
     { "key": "SKYEQL_OR_DAILY_CAP_USD", "value": "10.00" },
     { "key": "SKYEQL_OR_MAX_CONCURRENT", "value": "24" },
