@@ -403,6 +403,57 @@ class TestPodRuntime(unittest.TestCase):
             hub_srv.shutdown()
             hub_srv.server_close()
 
+    def test_supervisor_vllm_routes_and_frontier_firewall(self) -> None:
+        os.environ["SKYEQL_POD_ADMIN_TOKEN"] = "pod-vllm-test-token"
+        srv = PodSupervisorHTTPServer(("127.0.0.1", 0), self.ws, start_heartbeat=False)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            hdr = {"Authorization": "Bearer pod-vllm-test-token"}
+
+            code, h0 = _http_json(f"{base}/api/supervisor/vllm/health", headers=hdr)
+            self.assertEqual(code, 200)
+            self.assertEqual(h0["port"], 8001)
+
+            # Frontier model must be blocked with 400
+            code_bad, bad_res = _http_json(
+                f"{base}/api/supervisor/vllm/start",
+                method="POST",
+                body={"model": "anthropic/claude-3-7-sonnet", "dry_run": True},
+                headers=hdr,
+            )
+            self.assertEqual(code_bad, 400)
+            self.assertIn("blocked frontier model", bad_res["error"])
+
+            # Open-weight Gemma-4 / Llama-3.3 starts cleanly in dry_run
+            code_ok, start_res = _http_json(
+                f"{base}/api/supervisor/vllm/start",
+                method="POST",
+                body={
+                    "model": "meta-llama/Llama-3.3-70B-Instruct",
+                    "port": 8001,
+                    "max_model_len": 16384,
+                    "max_num_seqs": 64,
+                    "enable_prefix_caching": True,
+                    "enable_lora": True,
+                    "dry_run": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(code_ok, 200)
+            self.assertTrue(start_res["ok"])
+            self.assertIn("--enable-prefix-caching", start_res["cmd"])
+            self.assertEqual(start_res["vllm"]["model"], "meta-llama/Llama-3.3-70B-Instruct")
+
+            code_stop, stop_res = _http_json(f"{base}/api/supervisor/vllm/stop", method="POST", body={}, headers=hdr)
+            self.assertEqual(code_stop, 200)
+            self.assertTrue(stop_res["ok"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

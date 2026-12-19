@@ -41,6 +41,10 @@ MASTER_ENV_SPEC: tuple[dict[str, Any], ...] = (
     {"name": "OPENROUTER_API_KEY", "group": "A", "secret": True, "default": "{{ RUNPOD_SECRET_OPENROUTER_API_KEY }}"},
     {"name": "OPENROUTER_BACKUP_API_KEY", "group": "A", "secret": True, "default": "{{ RUNPOD_SECRET_OPENROUTER_BACKUP_API_KEY }}"},
     {"name": "OPENROUTER_BASE_URL", "group": "A", "secret": False, "default": "https://openrouter.ai/api/v1"},
+    {"name": "FIREWORKS_API_KEY", "group": "A", "secret": True, "default": "{{ RUNPOD_SECRET_FIREWORKS_API_KEY }}"},
+    {"name": "FIREWORKS_BASE_URL", "group": "A", "secret": False, "default": "https://api.fireworks.ai/inference/v1"},
+    {"name": "GEMINI_PERSONAL_API_KEY", "group": "A", "secret": True, "default": "{{ RUNPOD_SECRET_GEMINI_PERSONAL_API_KEY }}"},
+    {"name": "GEMINI_PERSONAL_BASE_URL", "group": "A", "secret": False, "default": "https://generativelanguage.googleapis.com/v1beta/openai/"},
     {"name": "SKYEQL_OR_DEFAULT_PRESET", "group": "A", "secret": False, "default": "preset_coach_dpo"},
     {"name": "SKYEQL_OR_DAILY_CAP_USD", "group": "A", "secret": False, "default": "10.00"},
     {"name": "SKYEQL_OR_MAX_CONCURRENT", "group": "A", "secret": False, "default": "24"},
@@ -109,6 +113,15 @@ MASTER_ENV_SPEC: tuple[dict[str, Any], ...] = (
     {"name": "GITHUB_READONLY_TOKEN", "group": "F", "secret": True, "default": "{{ RUNPOD_SECRET_GITHUB_READONLY_TOKEN }}"},
     {"name": "SKYEQL_GIT_ORG", "group": "F", "secret": False, "default": "lab767"},
     {"name": "VLLM_API_BASE", "group": "F", "secret": False, "default": "http://127.0.0.1:8001/v1"},
+    {"name": "VLLM_SERVED_MODEL", "group": "F", "secret": False, "default": "google/gemma-4-26b-a4b-it"},
+    {"name": "VLLM_API_KEY", "group": "F", "secret": True, "default": "{{ RUNPOD_SECRET_VLLM_API_KEY }}"},
+    {"name": "SGLANG_API_BASE", "group": "F", "secret": False, "default": ""},
+    {"name": "SKYEQL_SERVERLESS_MODE", "group": "F", "secret": False, "default": "off"},
+    {"name": "RUNPOD_SERVERLESS_ENDPOINT_ID", "group": "F", "secret": False, "default": ""},
+    {"name": "RUNPOD_SERVERLESS_BASE_URL", "group": "F", "secret": False, "default": "https://api.runpod.ai/v2"},
+    {"name": "RUNPOD_SERVERLESS_MAX_WORKERS", "group": "F", "secret": False, "default": "3"},
+    {"name": "RUNPOD_SERVERLESS_IDLE_SEC", "group": "F", "secret": False, "default": "120"},
+    {"name": "SKYEQL_AUTO_BURST_QUEUE_THRESHOLD", "group": "F", "secret": False, "default": "20"},
     {"name": "OLLAMA_HOST", "group": "F", "secret": False, "default": "http://127.0.0.1:11434"},
     # Group G: Headless Robotics, Physics, Numerics & CPU Threading
     {"name": "MUJOCO_GL", "group": "G", "secret": False, "default": "egl"},
@@ -468,6 +481,14 @@ class PodSupervisorState:
         }
         self.or_tracker = ORQueueTracker(daily_cap_usd=init_cap)
         self._services: dict[str, dict[str, Any]] = {}
+        self._vllm_proc: subprocess.Popen[str] | None = None
+        self._vllm_meta: dict[str, Any] = {
+            "model": os.environ.get("VLLM_SERVED_MODEL", "google/gemma-4-26b-a4b-it"),
+            "port": 8001,
+            "enable_prefix_caching": True,
+            "enable_lora": True,
+            "started_utc": "",
+        }
         self._stop_event = threading.Event()
         self._hb_thread: threading.Thread | None = None
         if start_heartbeat:
@@ -479,6 +500,131 @@ class PodSupervisorState:
         with self._lock:
             for svc_id in list(self._services.keys()):
                 self._stop_service_unlocked(svc_id)
+            if self._vllm_proc is not None and self._vllm_proc.poll() is None:
+                try:
+                    self._vllm_proc.terminate()
+                except Exception:
+                    pass
+
+    def get_vllm_health(self) -> dict[str, Any]:
+        port = int(self._vllm_meta.get("port", 8001))
+        running = self._vllm_proc is not None and self._vllm_proc.poll() is None
+        http_ready = False
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as resp:
+                http_ready = resp.status < 400
+        except Exception:
+            http_ready = False
+
+        vram_used_mb = 0.0
+        vram_total_mb = 0.0
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=2.0,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out:
+                first = out.splitlines()[0].split(",")
+                vram_used_mb = float(first[0].strip())
+                vram_total_mb = float(first[1].strip())
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "process_running": running,
+            "http_ready": http_ready,
+            "port": port,
+            "model": self._vllm_meta.get("model", "google/gemma-4-26b-a4b-it"),
+            "enable_prefix_caching": bool(self._vllm_meta.get("enable_prefix_caching", True)),
+            "enable_lora": bool(self._vllm_meta.get("enable_lora", True)),
+            "started_utc": self._vllm_meta.get("started_utc", ""),
+            "vram_used_mb": vram_used_mb,
+            "vram_total_mb": vram_total_mb,
+        }
+
+    def start_vllm(self, body: dict[str, Any]) -> dict[str, Any]:
+        model = clean_no_dashes(str(body.get("model") or self._vllm_meta.get("model") or "google/gemma-4-26b-a4b-it").strip())
+        low = model.lower()
+        for banned in ("claude", "anthropic", "gpt-4", "gpt-5", "o1", "o3", "o4", "openai/"):
+            if banned in low:
+                raise ValueError(f"SkyeQL Firewall blocked frontier model: {model}")
+        port = max(1024, min(65535, int(body.get("port", 8001))))
+        max_len = max(1024, min(131072, int(body.get("max_model_len", 16384))))
+        max_seqs = max(4, min(256, int(body.get("max_num_seqs", 64))))
+        prefix_cache = bool(body.get("enable_prefix_caching", True))
+        enable_lora = bool(body.get("enable_lora", True))
+        dry_run = bool(body.get("dry_run", os.name == "nt" or os.environ.get("RUNPOD_DRY_RUN", "0") == "1"))
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "vllm.entrypoints.openai.api_server",
+            "--model",
+            model,
+            "--served-model-name",
+            model,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(port),
+            "--gpu-memory-utilization",
+            "0.92",
+            "--max-model-len",
+            str(max_len),
+            "--max-num-seqs",
+            str(max_seqs),
+            "--dtype",
+            "auto",
+        ]
+        if prefix_cache:
+            cmd.append("--enable-prefix-caching")
+        if enable_lora:
+            cmd.extend(["--enable-lora", "--max-loras", "8", "--max-lora-rank", "64"])
+
+        with self._lock:
+            self._vllm_meta.update(
+                {
+                    "model": model,
+                    "port": port,
+                    "enable_prefix_caching": prefix_cache,
+                    "enable_lora": enable_lora,
+                    "started_utc": utc_now_iso(),
+                }
+            )
+            if not dry_run:
+                if self._vllm_proc is not None and self._vllm_proc.poll() is None:
+                    try:
+                        self._vllm_proc.terminate()
+                    except Exception:
+                        pass
+                log_path = self.workspace_dir / "vllm_server.log"
+                log_fh = open(log_path, "a", encoding="utf-8")
+                self._vllm_proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, text=True)
+
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "cmd": " ".join(cmd),
+            "vllm": self.get_vllm_health(),
+        }
+
+    def stop_vllm(self) -> dict[str, Any]:
+        with self._lock:
+            was_running = self._vllm_proc is not None and self._vllm_proc.poll() is None
+            if was_running and self._vllm_proc is not None:
+                try:
+                    self._vllm_proc.terminate()
+                    self._vllm_proc.wait(timeout=4.0)
+                except Exception:
+                    try:
+                        self._vllm_proc.kill()
+                    except Exception:
+                        pass
+            self._vllm_proc = None
+        return {"ok": True, "stopped": was_running, "vllm": self.get_vllm_health()}
 
     def apply_claim(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -969,6 +1115,10 @@ class PodSupervisorHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, srv.state.get_allocation())
             return
 
+        if path == "/api/supervisor/vllm/health":
+            self._send_json(HTTPStatus.OK, srv.state.get_vllm_health())
+            return
+
         if path == "/api/supervisor/export_bundle":
             qs = urllib.parse.parse_qs(parsed.query)
             include_sealed = (qs.get("include_sealed") or ["0"])[0] == "1"
@@ -1036,6 +1186,19 @@ class PodSupervisorHandler(BaseHTTPRequestHandler):
         if path == "/api/supervisor/or_track":
             snap = srv.state.or_tracker.record(body)
             self._send_json(HTTPStatus.OK, {"ok": True, "or_queue": snap})
+            return
+
+        if path == "/api/supervisor/vllm/start":
+            try:
+                started = srv.state.start_vllm(body)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, started)
+            return
+
+        if path == "/api/supervisor/vllm/stop":
+            self._send_json(HTTPStatus.OK, srv.state.stop_vllm())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown supervisor POST route"})
